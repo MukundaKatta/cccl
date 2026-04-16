@@ -31,6 +31,7 @@
 #include "util/context.h"
 #include "util/errors.h"
 #include "util/indirect_arg.h"
+#include "util/serde.h"
 #include "util/types.h"
 #include <cccl/c/reduce.h>
 #include <nvrtc/command_list.h>
@@ -571,6 +572,70 @@ catch (const std::exception& exc)
   printf("\nEXCEPTION in cccl_device_reduce_cleanup(): %s\n", exc.what());
   fflush(stdout);
 
+  return CUDA_ERROR_UNKNOWN;
+}
+
+CUresult cccl_device_reduce_save(const cccl_device_reduce_build_result_t* build, const char* path)
+try
+{
+  CclbWriter w(path);
+  w.write_header("reduce");
+  w.write_i32(build->cc);
+  w.write_blob(build->cubin, build->cubin_size);
+  w.write_blob(build->runtime_policy, build->runtime_policy_size);
+  w.write_u32(4);
+  w.write_string(build->single_tile_kernel_lowered_name);
+  w.write_string(build->single_tile_second_kernel_lowered_name);
+  w.write_string(build->reduction_kernel_lowered_name);
+  w.write_string(build->nondeterministic_kernel_lowered_name);
+  w.write_u64(build->accumulator_size);
+  w.write_i32(static_cast<int32_t>(build->determinism));
+  return CUDA_SUCCESS;
+}
+catch (const std::exception& exc)
+{
+  printf("\nEXCEPTION in cccl_device_reduce_save(): %s\n", exc.what());
+  return CUDA_ERROR_UNKNOWN;
+}
+
+CUresult cccl_device_reduce_load_file(cccl_device_reduce_build_result_t* build, const char* path)
+try
+{
+  CclbReader r(path);
+  std::string tag = r.read_tag();
+  if (tag != "reduce")
+  {
+    printf("\nERROR in cccl_device_reduce_load_file(): expected tag 'reduce', got '%s'\n", tag.c_str());
+    return CUDA_ERROR_INVALID_VALUE;
+  }
+  *build    = {};
+  build->cc = r.read_i32();
+  {
+    uint64_t sz       = 0;
+    void* tmp_cb      = r.read_blob(&sz);
+    build->cubin_size = sz;
+    char* nb          = new char[static_cast<size_t>(sz)];
+    std::memcpy(nb, tmp_cb, static_cast<size_t>(sz));
+    std::free(tmp_cb);
+    build->cubin = nb;
+  }
+  {
+    uint64_t pol_sz            = 0;
+    build->runtime_policy      = r.read_blob(&pol_sz);
+    build->runtime_policy_size = static_cast<size_t>(pol_sz);
+  }
+  (void) r.read_u32(); // nkernels
+  build->single_tile_kernel_lowered_name        = r.read_string_heap();
+  build->single_tile_second_kernel_lowered_name = r.read_string_heap();
+  build->reduction_kernel_lowered_name          = r.read_string_heap();
+  build->nondeterministic_kernel_lowered_name   = r.read_string_heap();
+  build->accumulator_size                       = r.read_u64();
+  build->determinism                            = static_cast<cccl_determinism_t>(r.read_i32());
+  return cccl_device_reduce_load(build);
+}
+catch (const std::exception& exc)
+{
+  printf("\nEXCEPTION in cccl_device_reduce_load_file(): %s\n", exc.what());
   return CUDA_ERROR_UNKNOWN;
 }
 

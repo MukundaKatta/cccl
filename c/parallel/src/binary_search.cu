@@ -12,6 +12,7 @@
 #include <cub/grid/grid_even_share.cuh>
 #include <cub/util_device.cuh>
 
+#include <cstring>
 #include <format>
 #include <type_traits>
 #include <vector>
@@ -28,6 +29,7 @@
 #include <util/context.h>
 #include <util/errors.h>
 #include <util/indirect_arg.h>
+#include <util/serde.h>
 #include <util/types.h>
 
 struct op_wrapper;
@@ -391,5 +393,54 @@ try
 }
 catch (...)
 {
+  return CUDA_ERROR_UNKNOWN;
+}
+
+CUresult cccl_device_binary_search_save(const cccl_device_binary_search_build_result_t* build, const char* path)
+try
+{
+  CclbWriter w(path);
+  w.write_header("binary_search");
+  w.write_i32(build->cc);
+  w.write_blob(build->cubin, build->cubin_size);
+  // binary_search has no runtime_policy
+  w.write_u32(1);
+  w.write_string(build->kernel_lowered_name);
+  return CUDA_SUCCESS;
+}
+catch (const std::exception& exc)
+{
+  printf("\nEXCEPTION in cccl_device_binary_search_save(): %s\n", exc.what());
+  return CUDA_ERROR_UNKNOWN;
+}
+
+CUresult cccl_device_binary_search_load_file(cccl_device_binary_search_build_result_t* build, const char* path)
+try
+{
+  CclbReader r(path);
+  std::string tag = r.read_tag();
+  if (tag != "binary_search")
+  {
+    printf("\nERROR in cccl_device_binary_search_load_file(): expected tag 'binary_search', got '%s'\n", tag.c_str());
+    return CUDA_ERROR_INVALID_VALUE;
+  }
+  *build    = {};
+  build->cc = r.read_i32();
+  {
+    uint64_t sz       = 0;
+    void* tmp_cb      = r.read_blob(&sz);
+    build->cubin_size = sz;
+    char* nb          = new char[static_cast<size_t>(sz)];
+    std::memcpy(nb, tmp_cb, static_cast<size_t>(sz));
+    std::free(tmp_cb);
+    build->cubin = nb;
+  }
+  (void) r.read_u32(); // nkernels
+  build->kernel_lowered_name = r.read_string_heap();
+  return cccl_device_binary_search_load(build);
+}
+catch (const std::exception& exc)
+{
+  printf("\nEXCEPTION in cccl_device_binary_search_load_file(): %s\n", exc.what());
   return CUDA_ERROR_UNKNOWN;
 }

@@ -14,6 +14,7 @@
 #include <cub/detail/ptx-json-parser.cuh>
 #include <cub/device/device_select.cuh>
 
+#include <cstring>
 #include <format>
 #include <vector>
 
@@ -26,6 +27,7 @@
 #include <util/context.h>
 #include <util/indirect_arg.h>
 #include <util/scan_tile_state.h>
+#include <util/serde.h>
 #include <util/tuning.h>
 #include <util/types.h>
 
@@ -589,5 +591,65 @@ catch (const std::exception& exc)
   printf("\nEXCEPTION in cccl_device_unique_by_key_cleanup(): %s\n", exc.what());
   fflush(stdout);
 
+  return CUDA_ERROR_UNKNOWN;
+}
+
+CUresult cccl_device_unique_by_key_save(const cccl_device_unique_by_key_build_result_t* build, const char* path)
+try
+{
+  CclbWriter w(path);
+  w.write_header("unique_by_key");
+  w.write_i32(build->cc);
+  w.write_blob(build->cubin, build->cubin_size);
+  w.write_blob(build->runtime_policy, build->runtime_policy_size);
+  w.write_u32(2);
+  w.write_string(build->compact_init_kernel_lowered_name);
+  w.write_string(build->sweep_kernel_lowered_name);
+  w.write_u64(static_cast<uint64_t>(build->description_bytes_per_tile));
+  w.write_u64(static_cast<uint64_t>(build->payload_bytes_per_tile));
+  return CUDA_SUCCESS;
+}
+catch (const std::exception& exc)
+{
+  printf("\nEXCEPTION in cccl_device_unique_by_key_save(): %s\n", exc.what());
+  return CUDA_ERROR_UNKNOWN;
+}
+
+CUresult cccl_device_unique_by_key_load_file(cccl_device_unique_by_key_build_result_t* build, const char* path)
+try
+{
+  CclbReader r(path);
+  std::string tag = r.read_tag();
+  if (tag != "unique_by_key")
+  {
+    printf("\nERROR in cccl_device_unique_by_key_load_file(): expected tag 'unique_by_key', got '%s'\n", tag.c_str());
+    return CUDA_ERROR_INVALID_VALUE;
+  }
+  *build    = {};
+  build->cc = r.read_i32();
+  {
+    uint64_t sz       = 0;
+    void* tmp_cb      = r.read_blob(&sz);
+    build->cubin_size = sz;
+    char* nb          = new char[static_cast<size_t>(sz)];
+    std::memcpy(nb, tmp_cb, static_cast<size_t>(sz));
+    std::free(tmp_cb);
+    build->cubin = nb;
+  }
+  {
+    uint64_t pol_sz            = 0;
+    build->runtime_policy      = r.read_blob(&pol_sz);
+    build->runtime_policy_size = static_cast<size_t>(pol_sz);
+  }
+  (void) r.read_u32(); // nkernels
+  build->compact_init_kernel_lowered_name = r.read_string_heap();
+  build->sweep_kernel_lowered_name        = r.read_string_heap();
+  build->description_bytes_per_tile       = static_cast<size_t>(r.read_u64());
+  build->payload_bytes_per_tile           = static_cast<size_t>(r.read_u64());
+  return cccl_device_unique_by_key_load(build);
+}
+catch (const std::exception& exc)
+{
+  printf("\nEXCEPTION in cccl_device_unique_by_key_load_file(): %s\n", exc.what());
   return CUDA_ERROR_UNKNOWN;
 }

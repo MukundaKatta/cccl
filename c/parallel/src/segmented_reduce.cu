@@ -14,6 +14,7 @@
 #include <cub/device/dispatch/dispatch_segmented_reduce.cuh> // cub::DispatchSegmentedReduce
 #include <cub/thread/thread_load.cuh> // cub::LoadModifier
 
+#include <cstring>
 #include <exception> // std::exception
 #include <format>
 #include <string> // std::string
@@ -35,6 +36,7 @@
 #include <util/context.h>
 #include <util/errors.h>
 #include <util/indirect_arg.h>
+#include <util/serde.h>
 #include <util/types.h>
 
 struct device_segmented_reduce_policy;
@@ -456,5 +458,62 @@ catch (const std::exception& exc)
   printf("\nEXCEPTION in cccl_device_reduce_cleanup(): %s\n", exc.what());
   fflush(stdout);
 
+  return CUDA_ERROR_UNKNOWN;
+}
+
+CUresult cccl_device_segmented_reduce_save(const cccl_device_segmented_reduce_build_result_t* build, const char* path)
+try
+{
+  CclbWriter w(path);
+  w.write_header("segmented_reduce");
+  w.write_i32(build->cc);
+  w.write_blob(build->cubin, build->cubin_size);
+  w.write_blob(build->runtime_policy, build->runtime_policy_size);
+  w.write_u32(1);
+  w.write_string(build->segmented_reduce_kernel_lowered_name);
+  w.write_u64(build->accumulator_size);
+  return CUDA_SUCCESS;
+}
+catch (const std::exception& exc)
+{
+  printf("\nEXCEPTION in cccl_device_segmented_reduce_save(): %s\n", exc.what());
+  return CUDA_ERROR_UNKNOWN;
+}
+
+CUresult cccl_device_segmented_reduce_load_file(cccl_device_segmented_reduce_build_result_t* build, const char* path)
+try
+{
+  CclbReader r(path);
+  std::string tag = r.read_tag();
+  if (tag != "segmented_reduce")
+  {
+    printf("\nERROR in cccl_device_segmented_reduce_load_file(): expected tag 'segmented_reduce', got '%s'\n",
+           tag.c_str());
+    return CUDA_ERROR_INVALID_VALUE;
+  }
+  *build    = {};
+  build->cc = r.read_i32();
+  {
+    uint64_t sz       = 0;
+    void* tmp_cb      = r.read_blob(&sz);
+    build->cubin_size = sz;
+    char* nb          = new char[static_cast<size_t>(sz)];
+    std::memcpy(nb, tmp_cb, static_cast<size_t>(sz));
+    std::free(tmp_cb);
+    build->cubin = nb;
+  }
+  {
+    uint64_t pol_sz            = 0;
+    build->runtime_policy      = r.read_blob(&pol_sz);
+    build->runtime_policy_size = static_cast<size_t>(pol_sz);
+  }
+  (void) r.read_u32(); // nkernels
+  build->segmented_reduce_kernel_lowered_name = r.read_string_heap();
+  build->accumulator_size                     = r.read_u64();
+  return cccl_device_segmented_reduce_load(build);
+}
+catch (const std::exception& exc)
+{
+  printf("\nEXCEPTION in cccl_device_segmented_reduce_load_file(): %s\n", exc.what());
   return CUDA_ERROR_UNKNOWN;
 }

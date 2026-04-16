@@ -14,6 +14,7 @@
 #include <cub/device/dispatch/kernels/kernel_three_way_partition.cuh> // DeviceThreeWayPartition kernels
 #include <cub/device/dispatch/tuning/tuning_three_way_partition.cuh> // policy_selector
 
+#include <cstring>
 #include <exception>
 #include <format>
 #include <string>
@@ -28,6 +29,7 @@
 #include "util/context.h"
 #include "util/errors.h"
 #include "util/indirect_arg.h"
+#include "util/serde.h"
 #include "util/types.h"
 #include <cccl/c/three_way_partition.h>
 #include <cccl/c/types.h>
@@ -485,4 +487,63 @@ CUresult cccl_device_three_way_partition_build(
     libcudacxx_path,
     ctk_path,
     nullptr);
+}
+
+CUresult
+cccl_device_three_way_partition_save(const cccl_device_three_way_partition_build_result_t* build, const char* path)
+try
+{
+  CclbWriter w(path);
+  w.write_header("three_way_partition");
+  w.write_i32(build->cc);
+  w.write_blob(build->cubin, build->cubin_size);
+  w.write_blob(build->runtime_policy, build->runtime_policy_size);
+  w.write_u32(2);
+  w.write_string(build->three_way_partition_init_kernel_lowered_name);
+  w.write_string(build->three_way_partition_kernel_lowered_name);
+  return CUDA_SUCCESS;
+}
+catch (const std::exception& exc)
+{
+  printf("\nEXCEPTION in cccl_device_three_way_partition_save(): %s\n", exc.what());
+  return CUDA_ERROR_UNKNOWN;
+}
+
+CUresult
+cccl_device_three_way_partition_load_file(cccl_device_three_way_partition_build_result_t* build, const char* path)
+try
+{
+  CclbReader r(path);
+  std::string tag = r.read_tag();
+  if (tag != "three_way_partition")
+  {
+    printf("\nERROR in cccl_device_three_way_partition_load_file(): expected tag 'three_way_partition', got '%s'\n",
+           tag.c_str());
+    return CUDA_ERROR_INVALID_VALUE;
+  }
+  *build    = {};
+  build->cc = r.read_i32();
+  {
+    uint64_t sz       = 0;
+    void* tmp_cb      = r.read_blob(&sz);
+    build->cubin_size = sz;
+    char* nb          = new char[static_cast<size_t>(sz)];
+    std::memcpy(nb, tmp_cb, static_cast<size_t>(sz));
+    std::free(tmp_cb);
+    build->cubin = nb;
+  }
+  {
+    uint64_t pol_sz            = 0;
+    build->runtime_policy      = r.read_blob(&pol_sz);
+    build->runtime_policy_size = static_cast<size_t>(pol_sz);
+  }
+  (void) r.read_u32(); // nkernels
+  build->three_way_partition_init_kernel_lowered_name = r.read_string_heap();
+  build->three_way_partition_kernel_lowered_name      = r.read_string_heap();
+  return cccl_device_three_way_partition_load(build);
+}
+catch (const std::exception& exc)
+{
+  printf("\nEXCEPTION in cccl_device_three_way_partition_load_file(): %s\n", exc.what());
+  return CUDA_ERROR_UNKNOWN;
 }
