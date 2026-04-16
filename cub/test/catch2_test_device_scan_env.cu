@@ -36,23 +36,24 @@ DECLARE_LAUNCH_WRAPPER(cub::DeviceScan::InclusiveScanInit, device_scan_inclusive
 
 namespace stdexec = cuda::std::execution;
 
-// Launcher helper always passes an environment.
-// We need a test of simple use to check if default environment works.
-// ifdef it out not to spend time compiling and running it twice.
-#if TEST_LAUNCH == 0
 struct block_size_check_t
 {
-  int* ptr;
+  unsigned int* ptr;
 
   __device__ int operator()(int a, int b)
   {
     if (threadIdx.x == 0)
     {
-      *ptr = blockDim.x;
+      atomicMax(ptr, blockDim.x);
     }
     return a + b;
   }
 };
+
+// Launcher helper always passes an environment.
+// We need a test of simple use to check if default environment works.
+// ifdef it out not to spend time compiling and running it twice.
+#if TEST_LAUNCH == 0
 
 TEST_CASE("Device scan exclusive scan works with default environment", "[scan][device]")
 {
@@ -71,7 +72,7 @@ TEST_CASE("Device scan exclusive scan works with default environment", "[scan][d
   REQUIRE(cudaSuccess == cub::detail::ptx_arch_id(arch_id));
   const auto target_block_size = selector_t{}(arch_id).lookback.block_threads;
 
-  c2h::device_vector<int> d_block_size(1);
+  c2h::device_vector<unsigned int> d_block_size(1);
   block_size_check_t block_size_check{thrust::raw_pointer_cast(d_block_size.data())};
 
   auto init = value_t{42};
@@ -117,6 +118,26 @@ TEST_CASE("Device scan exclusive sum works with default environment", "[sum][dev
   REQUIRE(d_out[1] == value_t{} + d_in[0]);
 }
 
+TEST_CASE("Device scan inclusive-scan-init works with default environment", "[scan][device]")
+{
+  using num_items_t = int;
+  using value_t     = int;
+
+  num_items_t num_items = 3;
+  auto d_in             = cuda::constant_iterator(value_t{1});
+  auto d_out            = c2h::device_vector<value_t>(num_items);
+
+  value_t init{10};
+
+  REQUIRE(cudaSuccess == cub::DeviceScan::InclusiveScanInit(d_in, d_out.begin(), cuda::std::plus{}, init, num_items));
+
+  REQUIRE(thrust::equal(d_out.begin(), d_out.end(), thrust::make_counting_iterator(init + 1)));
+}
+
+#endif // TEST_LAUNCH == 0
+
+#if TEST_LAUNCH != 1
+
 template <int BlockThreads>
 struct scan_tuning
 {
@@ -146,12 +167,13 @@ struct unrelated_tuning
   }
 };
 
-using block_sizes = c2h::type_list<cuda::std::integral_constant<int, 32>, cuda::std::integral_constant<int, 64>>;
+using block_sizes =
+  c2h::type_list<cuda::std::integral_constant<unsigned int, 32>, cuda::std::integral_constant<unsigned int, 64>>;
 
 C2H_TEST("Device scan exclusive-scan can be tuned", "[scan][device]", block_sizes)
 {
-  constexpr int target_block_size = c2h::get<0, TestType>::value;
-  c2h::device_vector<int> d_block_size(1);
+  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
+  c2h::device_vector<unsigned int> d_block_size(1);
   block_size_check_t block_size_check{thrust::raw_pointer_cast(d_block_size.data())};
 
   auto num_items = 3;
@@ -170,7 +192,7 @@ C2H_TEST("Device scan exclusive-scan can be tuned", "[scan][device]", block_size
 
 C2H_TEST("Device scan exclusive-sum can be tuned", "[scan][device]", block_sizes)
 {
-  constexpr int target_block_size = c2h::get<0, TestType>::value;
+  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
 
   auto num_items = target_block_size;
   c2h::device_vector<int> d_block_size(1, 0);
@@ -221,7 +243,7 @@ TEST_CASE("Device scan inclusive-scan works with default environment", "[scan][d
   REQUIRE(cudaSuccess == cub::detail::ptx_arch_id(arch_id));
   const auto target_block_size = selector_t{}(arch_id).lookback.block_threads;
 
-  c2h::device_vector<int> d_block_size(1);
+  c2h::device_vector<unsigned int> d_block_size(1);
   block_size_check_t block_size_check{thrust::raw_pointer_cast(d_block_size.data())};
 
   REQUIRE(cudaSuccess == cub::DeviceScan::InclusiveScan(d_in, d_out.begin(), block_size_check, num_items));
@@ -234,8 +256,8 @@ TEST_CASE("Device scan inclusive-scan works with default environment", "[scan][d
 
 C2H_TEST("Device scan inclusive-scan can be tuned", "[scan][device]", block_sizes)
 {
-  constexpr int target_block_size = c2h::get<0, TestType>::value;
-  c2h::device_vector<int> d_block_size(1);
+  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
+  c2h::device_vector<unsigned int> d_block_size(1);
   block_size_check_t block_size_check{thrust::raw_pointer_cast(d_block_size.data())};
 
   auto num_items = 3;
@@ -251,26 +273,10 @@ C2H_TEST("Device scan inclusive-scan can be tuned", "[scan][device]", block_size
   REQUIRE(d_block_size[0] == target_block_size);
 }
 
-TEST_CASE("Device scan inclusive-scan-init works with default environment", "[scan][device]")
-{
-  using num_items_t = int;
-  using value_t     = int;
-
-  num_items_t num_items = 3;
-  auto d_in             = cuda::constant_iterator(value_t{1});
-  auto d_out            = c2h::device_vector<value_t>(num_items);
-
-  value_t init{10};
-
-  REQUIRE(cudaSuccess == cub::DeviceScan::InclusiveScanInit(d_in, d_out.begin(), cuda::std::plus{}, init, num_items));
-
-  REQUIRE(thrust::equal(d_out.begin(), d_out.end(), thrust::make_counting_iterator(init + 1)));
-}
-
 C2H_TEST("Device scan inclusive-scan-init can be tuned", "[scan][device]", block_sizes)
 {
-  constexpr int target_block_size = c2h::get<0, TestType>::value;
-  c2h::device_vector<int> d_block_size(1);
+  constexpr unsigned int target_block_size = c2h::get<0, TestType>::value;
+  c2h::device_vector<unsigned int> d_block_size(1);
   block_size_check_t block_size_check{thrust::raw_pointer_cast(d_block_size.data())};
 
   auto num_items = 3;
@@ -289,7 +295,7 @@ C2H_TEST("Device scan inclusive-scan-init can be tuned", "[scan][device]", block
   REQUIRE(d_block_size[0] == target_block_size);
 }
 
-#endif
+#endif // TEST_LAUCH != 1
 
 C2H_TEST("Device scan exclusive-scan uses environment", "[scan][device]")
 {
