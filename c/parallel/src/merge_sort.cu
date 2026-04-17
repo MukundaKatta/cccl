@@ -13,6 +13,7 @@
 #include <cub/device/device_merge_sort.cuh>
 #include <cub/device/dispatch/tuning/tuning_merge_sort.cuh>
 
+#include <cstring> // strdup, free
 #include <format>
 #include <sstream>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "kernels/iterators.h"
 #include "kernels/operators.h"
 #include "util/context.h"
+#include "util/errors.h"
 #include "util/indirect_arg.h"
 #include "util/tuning.h"
 #include "util/types.h"
@@ -183,7 +185,7 @@ struct merge_sort_kernel_source
 };
 } // namespace merge_sort
 
-CUresult cccl_device_merge_sort_build_ex(
+CUresult cccl_device_merge_sort_compile(
   cccl_device_merge_sort_build_result_t* build_ptr,
   cccl_iterator_t input_keys_it,
   cccl_iterator_t input_items_it,
@@ -332,27 +334,85 @@ static_assert(device_merge_sort_policy()(::cuda::arch_id{{CUB_PTX_ARCH / 10}}) =
       ->add_link_list(linkable_list)
       ->finalize_program();
 
-  cuLibraryLoadData(&build_ptr->library, result.data.get(), nullptr, nullptr, 0, nullptr, nullptr, 0);
-  check(cuLibraryGetKernel(&build_ptr->block_sort_kernel, build_ptr->library, block_sort_kernel_lowered_name.c_str()));
-  check(cuLibraryGetKernel(&build_ptr->partition_kernel, build_ptr->library, partition_kernel_lowered_name.c_str()));
-  check(cuLibraryGetKernel(&build_ptr->merge_kernel, build_ptr->library, merge_kernel_lowered_name.c_str()));
-
-  build_ptr->cc             = cc;
-  build_ptr->cubin          = (void*) result.data.release();
-  build_ptr->cubin_size     = result.size;
-  build_ptr->key_type       = input_keys_it.value_type;
-  build_ptr->item_type      = input_items_it.value_type;
-  build_ptr->runtime_policy = new cub::detail::merge_sort::policy_selector{policy_sel};
+  build_ptr->cc                             = cc;
+  build_ptr->cubin                          = (void*) result.data.release();
+  build_ptr->cubin_size                     = result.size;
+  build_ptr->key_type                       = input_keys_it.value_type;
+  build_ptr->item_type                      = input_items_it.value_type;
+  build_ptr->runtime_policy                 = new cub::detail::merge_sort::policy_selector{policy_sel};
+  build_ptr->runtime_policy_size            = sizeof(cub::detail::merge_sort::policy_selector);
+  build_ptr->block_sort_kernel_lowered_name = strdup(block_sort_kernel_lowered_name.c_str());
+  build_ptr->partition_kernel_lowered_name  = strdup(partition_kernel_lowered_name.c_str());
+  build_ptr->merge_kernel_lowered_name      = strdup(merge_kernel_lowered_name.c_str());
 
   return CUDA_SUCCESS;
 }
 catch (const std::exception& exc)
 {
   fflush(stderr);
-  printf("\nEXCEPTION in cccl_device_merge_sort_build(): %s\n", exc.what());
+  printf("\nEXCEPTION in cccl_device_merge_sort_compile(): %s\n", exc.what());
   fflush(stdout);
 
   return CUDA_ERROR_UNKNOWN;
+}
+
+CUresult cccl_device_merge_sort_load(cccl_device_merge_sort_build_result_t* build_ptr)
+try
+{
+  if (build_ptr == nullptr || build_ptr->cubin == nullptr || build_ptr->cubin_size == 0)
+  {
+    return CUDA_ERROR_INVALID_VALUE;
+  }
+  check(cuLibraryLoadData(&build_ptr->library, build_ptr->cubin, nullptr, nullptr, 0, nullptr, nullptr, 0));
+  check(
+    cuLibraryGetKernel(&build_ptr->block_sort_kernel, build_ptr->library, build_ptr->block_sort_kernel_lowered_name));
+  check(cuLibraryGetKernel(&build_ptr->partition_kernel, build_ptr->library, build_ptr->partition_kernel_lowered_name));
+  check(cuLibraryGetKernel(&build_ptr->merge_kernel, build_ptr->library, build_ptr->merge_kernel_lowered_name));
+  return CUDA_SUCCESS;
+}
+catch (const std::exception& exc)
+{
+  fflush(stderr);
+  printf("\nEXCEPTION in cccl_device_merge_sort_load(): %s\n", exc.what());
+  fflush(stdout);
+
+  return CUDA_ERROR_UNKNOWN;
+}
+
+CUresult cccl_device_merge_sort_build_ex(
+  cccl_device_merge_sort_build_result_t* build_ptr,
+  cccl_iterator_t input_keys_it,
+  cccl_iterator_t input_items_it,
+  cccl_iterator_t output_keys_it,
+  cccl_iterator_t output_items_it,
+  cccl_op_t op,
+  int cc_major,
+  int cc_minor,
+  const char* cub_path,
+  const char* thrust_path,
+  const char* libcudacxx_path,
+  const char* ctk_path,
+  cccl_build_config* config)
+{
+  CUresult r = cccl_device_merge_sort_compile(
+    build_ptr,
+    input_keys_it,
+    input_items_it,
+    output_keys_it,
+    output_items_it,
+    op,
+    cc_major,
+    cc_minor,
+    cub_path,
+    thrust_path,
+    libcudacxx_path,
+    ctk_path,
+    config);
+  if (r != CUDA_SUCCESS)
+  {
+    return r;
+  }
+  return cccl_device_merge_sort_load(build_ptr);
 }
 
 CUresult cccl_device_merge_sort(
@@ -461,7 +521,17 @@ try
   std::unique_ptr<char[]> cubin(reinterpret_cast<char*>(build_ptr->cubin));
   std::unique_ptr<cub::detail::merge_sort::policy_selector> policy(
     static_cast<cub::detail::merge_sort::policy_selector*>(build_ptr->runtime_policy));
-  check(cuLibraryUnload(build_ptr->library));
+  if (build_ptr->library != nullptr)
+  {
+    check(cuLibraryUnload(build_ptr->library));
+  }
+
+  free(build_ptr->block_sort_kernel_lowered_name);
+  free(build_ptr->partition_kernel_lowered_name);
+  free(build_ptr->merge_kernel_lowered_name);
+  build_ptr->block_sort_kernel_lowered_name = nullptr;
+  build_ptr->partition_kernel_lowered_name  = nullptr;
+  build_ptr->merge_kernel_lowered_name      = nullptr;
 
   return CUDA_SUCCESS;
 }

@@ -29,6 +29,8 @@ typedef struct cccl_device_binary_search_build_result_t
   size_t cubin_size;
   CUlibrary library;
   CUkernel kernel;
+  // Lowered (mangled) kernel name, heap-allocated, freed by cccl_device_binary_search_cleanup():
+  char* kernel_lowered_name;
 } cccl_device_binary_search_build_result_t;
 
 CCCL_C_API CUresult cccl_device_binary_search_build(
@@ -60,6 +62,25 @@ CCCL_C_API CUresult cccl_device_binary_search_build_ex(
   const char* libcudacxx_path,
   const char* ctk_path,
   cccl_build_config* config);
+
+// Compile-only step: populates cubin and lowered name; does NOT load into device.
+CCCL_C_API CUresult cccl_device_binary_search_compile(
+  cccl_device_binary_search_build_result_t* build,
+  cccl_binary_search_mode_t mode,
+  cccl_iterator_t d_data,
+  cccl_iterator_t d_values,
+  cccl_iterator_t d_out,
+  cccl_op_t op,
+  int cc_major,
+  int cc_minor,
+  const char* cub_path,
+  const char* thrust_path,
+  const char* libcudacxx_path,
+  const char* ctk_path,
+  cccl_build_config* config);
+
+// Load step: calls cuLibraryLoadData + cuLibraryGetKernel.
+CCCL_C_API CUresult cccl_device_binary_search_load(cccl_device_binary_search_build_result_t* build);
 
 CCCL_C_API CUresult cccl_device_binary_search(
   cccl_device_binary_search_build_result_t build,
