@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <vector>
 
 #include <cuda_runtime.h>
@@ -537,4 +538,94 @@ C2H_TEST("Histogram compile/load round-trip", "[histogram][device][aot]")
   REQUIRE(histogram_ptr[1] == 8);
 
   REQUIRE(CUDA_SUCCESS == cccl_device_histogram_cleanup(&build));
+}
+
+C2H_TEST("Histogram save/load: even histogram round-trip", "[histogram][aot]")
+{
+  using T = int32_t;
+
+  const auto& build_info = BuildInformation<0>::init();
+
+  // 16 samples in [0, 4), 2 bins: [0,2) and [2,4)
+  constexpr std::size_t n_samples = 16;
+  const std::vector<T> samples    = {0, 0, 1, 1, 2, 2, 3, 3, 0, 1, 2, 3, 0, 1, 2, 3};
+  pointer_t<T> samples_ptr(samples);
+  pointer_t<T> histogram_ptr(2); // 2 bins
+  value_t<T> lower_level_val{T{0}};
+  value_t<T> upper_level_val{T{4}};
+  value_t<int> num_levels_val{3}; // 3 level boundaries → 2 bins
+
+  cccl_device_histogram_build_result_t build{};
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_histogram_compile(
+      &build,
+      /*num_channels=*/1,
+      /*num_active_channels=*/1,
+      samples_ptr,
+      /*num_output_levels_val=*/3,
+      histogram_ptr,
+      lower_level_val,
+      /*num_rows=*/1,
+      /*row_stride_samples=*/static_cast<int64_t>(n_samples),
+      /*is_evenly_segmented=*/true,
+      build_info.get_cc_major(),
+      build_info.get_cc_minor(),
+      build_info.get_cub_path(),
+      build_info.get_thrust_path(),
+      build_info.get_libcudacxx_path(),
+      build_info.get_ctk_path(),
+      nullptr));
+  REQUIRE(build.cubin != nullptr);
+  REQUIRE(build.cubin_size > 0);
+
+  const auto alg_path        = std::filesystem::temp_directory_path() / "test_histogram_aot.alg";
+  const std::string path_str = alg_path.string();
+  REQUIRE(CUDA_SUCCESS == cccl_device_histogram_save(&build, path_str.c_str()));
+  REQUIRE(CUDA_SUCCESS == cccl_device_histogram_cleanup(&build));
+
+  cccl_device_histogram_build_result_t loaded{};
+  REQUIRE(CUDA_SUCCESS == cccl_device_histogram_load_file(&loaded, path_str.c_str()));
+  REQUIRE(loaded.cubin != nullptr);
+  REQUIRE(loaded.library != nullptr);
+
+  CUstream null_stream      = 0;
+  size_t temp_storage_bytes = 0;
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_histogram_even(
+      loaded,
+      nullptr,
+      &temp_storage_bytes,
+      samples_ptr,
+      histogram_ptr,
+      num_levels_val,
+      lower_level_val,
+      upper_level_val,
+      /*num_row_pixels=*/static_cast<int64_t>(n_samples),
+      /*num_rows=*/1,
+      /*row_stride_samples=*/static_cast<int64_t>(n_samples),
+      null_stream));
+  pointer_t<uint8_t> temp_storage(temp_storage_bytes);
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_histogram_even(
+      loaded,
+      temp_storage.ptr,
+      &temp_storage_bytes,
+      samples_ptr,
+      histogram_ptr,
+      num_levels_val,
+      lower_level_val,
+      upper_level_val,
+      /*num_row_pixels=*/static_cast<int64_t>(n_samples),
+      /*num_rows=*/1,
+      /*row_stride_samples=*/static_cast<int64_t>(n_samples),
+      null_stream));
+
+  REQUIRE(histogram_ptr[0] == 8); // samples 0,0,1,1,0,1,0,1 → 8 in bin 0
+  REQUIRE(histogram_ptr[1] == 8); // samples 2,2,3,3,2,3,2,3 → 8 in bin 1
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_histogram_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
 }

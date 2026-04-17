@@ -9,7 +9,9 @@
 //===----------------------------------------------------------------------===//
 
 #include <cstdint>
+#include <filesystem>
 #include <iostream>
+#include <numeric>
 #include <optional>
 #include <string>
 
@@ -819,4 +821,68 @@ C2H_TEST("MergeSort compile/load round-trip", "[merge_sort][aot]")
   REQUIRE(expected == std::vector<T>(keys_out));
 
   REQUIRE(CUDA_SUCCESS == cccl_device_merge_sort_cleanup(&build));
+}
+
+C2H_TEST("MergeSort save/load: keys-only ascending round-trip", "[merge_sort][aot]")
+{
+  using T                 = int32_t;
+  constexpr std::size_t n = 512;
+
+  const auto& build_info = BuildInformation<0>::init();
+
+  std::vector<T> host_input = generate<T>(n);
+  pointer_t<T> keys_in_ptr(host_input);
+  pointer_t<T> keys_out_ptr(n);
+  pointer_t<T> null_items; // null iterator for items (keys-only sort)
+
+  operation_t op = make_operation("op", get_merge_sort_op(get_type_info<T>().type));
+
+  BuildResultT build{};
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_merge_sort_compile(
+      &build,
+      keys_in_ptr,
+      null_items,
+      keys_out_ptr,
+      null_items,
+      op,
+      build_info.get_cc_major(),
+      build_info.get_cc_minor(),
+      build_info.get_cub_path(),
+      build_info.get_thrust_path(),
+      build_info.get_libcudacxx_path(),
+      build_info.get_ctk_path(),
+      nullptr));
+  REQUIRE(build.cubin != nullptr);
+  REQUIRE(build.cubin_size > 0);
+
+  const auto alg_path        = std::filesystem::temp_directory_path() / "test_merge_sort_aot.alg";
+  const std::string path_str = alg_path.string();
+  REQUIRE(CUDA_SUCCESS == cccl_device_merge_sort_save(&build, path_str.c_str()));
+  REQUIRE(CUDA_SUCCESS == cccl_device_merge_sort_cleanup(&build));
+
+  BuildResultT loaded{};
+  REQUIRE(CUDA_SUCCESS == cccl_device_merge_sort_load_file(&loaded, path_str.c_str()));
+  REQUIRE(loaded.cubin != nullptr);
+  REQUIRE(loaded.library != nullptr);
+
+  CUstream null_stream      = 0;
+  size_t temp_storage_bytes = 0;
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_merge_sort(
+      loaded, nullptr, &temp_storage_bytes, keys_in_ptr, null_items, keys_out_ptr, null_items, n, op, null_stream));
+  pointer_t<uint8_t> temp(temp_storage_bytes);
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_merge_sort(
+      loaded, temp.ptr, &temp_storage_bytes, keys_in_ptr, null_items, keys_out_ptr, null_items, n, op, null_stream));
+
+  std::vector<T> expected = host_input;
+  std::sort(expected.begin(), expected.end());
+  REQUIRE(expected == std::vector<T>(keys_out_ptr));
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_merge_sort_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
 }

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <optional> // std::optional
 #include <string>
 #include <type_traits>
@@ -876,4 +877,103 @@ C2H_TEST("SegmentedSort compile/load round-trip", "[segmented_sort][aot]")
   CHECK(std::is_sorted(result.begin() + n / 2, result.end()));
 
   REQUIRE(CUDA_SUCCESS == cccl_device_segmented_sort_cleanup(&build));
+}
+
+C2H_TEST("SegmentedSort save/load: keys-only ascending round-trip", "[segmented_sort][aot]")
+{
+  using T   = int32_t;
+  using Off = int32_t;
+
+  const auto& build_info = BuildInformation<0>::init();
+
+  constexpr std::size_t n          = 8;
+  constexpr std::size_t n_segments = 2;
+  const std::vector<T> input       = generate<T>(n);
+
+  pointer_t<T> keys_in(input);
+  pointer_t<T> keys_out(n);
+  pointer_t<T> values_in(n); // not checked — keys-only sort
+  pointer_t<T> values_out(n);
+  const std::vector<Off> begin_offsets_host = {0, static_cast<Off>(n / 2)};
+  const std::vector<Off> end_offsets_host   = {static_cast<Off>(n / 2), static_cast<Off>(n)};
+  pointer_t<Off> begin_offsets_ptr(begin_offsets_host);
+  pointer_t<Off> end_offsets_ptr(end_offsets_host);
+
+  BuildResultT build{};
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_segmented_sort_compile(
+      &build,
+      CCCL_ASCENDING,
+      keys_in,
+      values_in,
+      begin_offsets_ptr,
+      end_offsets_ptr,
+      build_info.get_cc_major(),
+      build_info.get_cc_minor(),
+      build_info.get_cub_path(),
+      build_info.get_thrust_path(),
+      build_info.get_libcudacxx_path(),
+      build_info.get_ctk_path(),
+      nullptr));
+  REQUIRE(build.cubin != nullptr);
+  REQUIRE(build.cubin_size > 0);
+
+  const auto alg_path        = std::filesystem::temp_directory_path() / "test_segmented_sort_aot.alg";
+  const std::string path_str = alg_path.string();
+  REQUIRE(CUDA_SUCCESS == cccl_device_segmented_sort_save(&build, path_str.c_str()));
+  REQUIRE(CUDA_SUCCESS == cccl_device_segmented_sort_cleanup(&build));
+
+  BuildResultT loaded{};
+  REQUIRE(CUDA_SUCCESS == cccl_device_segmented_sort_load_file(&loaded, path_str.c_str()));
+  REQUIRE(loaded.cubin != nullptr);
+  REQUIRE(loaded.library != nullptr);
+
+  CUstream null_stream      = 0;
+  size_t temp_storage_bytes = 0;
+  int selector              = -1;
+
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_segmented_sort(
+      loaded,
+      nullptr,
+      &temp_storage_bytes,
+      keys_in,
+      keys_out,
+      values_in,
+      values_out,
+      n,
+      n_segments,
+      begin_offsets_ptr,
+      end_offsets_ptr,
+      /*is_overwrite_okay=*/false,
+      &selector,
+      null_stream));
+  pointer_t<uint8_t> temp_storage(temp_storage_bytes);
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_segmented_sort(
+      loaded,
+      temp_storage.ptr,
+      &temp_storage_bytes,
+      keys_in,
+      keys_out,
+      values_in,
+      values_out,
+      n,
+      n_segments,
+      begin_offsets_ptr,
+      end_offsets_ptr,
+      /*is_overwrite_okay=*/false,
+      &selector,
+      null_stream));
+
+  auto& output = (selector == 0) ? keys_in : keys_out;
+  const std::vector<T> sorted_result(output);
+  CHECK(std::is_sorted(sorted_result.begin(), sorted_result.begin() + n / 2));
+  CHECK(std::is_sorted(sorted_result.begin() + n / 2, sorted_result.end()));
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_segmented_sort_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
 }

@@ -8,25 +8,25 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "serde.h"
+#include "aot.h"
 
 #include <cstring>
 #include <string>
 
 // ---------------------------------------------------------------------------
-// CclbWriter
+// AotWriter
 // ---------------------------------------------------------------------------
 
-CclbWriter::CclbWriter(const char* path)
+AotWriter::AotWriter(const char* path)
 {
   fp_ = std::fopen(path, "wb");
   if (!fp_)
   {
-    throw std::runtime_error(std::string("CclbWriter: cannot open file for writing: ") + path);
+    throw std::runtime_error(std::string("AotWriter: cannot open file for writing: ") + path);
   }
 }
 
-CclbWriter::~CclbWriter()
+AotWriter::~AotWriter()
 {
   if (fp_)
   {
@@ -35,7 +35,7 @@ CclbWriter::~CclbWriter()
   }
 }
 
-void CclbWriter::write_raw(const void* data, size_t size)
+void AotWriter::write_raw(const void* data, size_t size)
 {
   if (size == 0)
   {
@@ -44,11 +44,11 @@ void CclbWriter::write_raw(const void* data, size_t size)
   size_t written = std::fwrite(data, 1, size, fp_);
   if (written != size)
   {
-    throw std::runtime_error("CclbWriter: short write");
+    throw std::runtime_error("AotWriter: short write");
   }
 }
 
-void CclbWriter::write_header(const char* tag)
+void AotWriter::write_header(const char* tag)
 {
   // magic: 4 bytes
   write_raw("CCLB", 4);
@@ -64,28 +64,28 @@ void CclbWriter::write_header(const char* tag)
   }
 }
 
-void CclbWriter::write_i32(int32_t v)
+void AotWriter::write_i32(int32_t v)
 {
   write_raw(&v, sizeof(v));
 }
 
-void CclbWriter::write_u32(uint32_t v)
+void AotWriter::write_u32(uint32_t v)
 {
   write_raw(&v, sizeof(v));
 }
 
-void CclbWriter::write_u64(uint64_t v)
+void AotWriter::write_u64(uint64_t v)
 {
   write_raw(&v, sizeof(v));
 }
 
-void CclbWriter::write_bool(bool v)
+void AotWriter::write_bool(bool v)
 {
   uint8_t b = v ? 1 : 0;
   write_raw(&b, sizeof(b));
 }
 
-void CclbWriter::write_blob(const void* data, uint64_t size)
+void AotWriter::write_blob(const void* data, uint64_t size)
 {
   write_u64(size);
   if (size > 0 && data != nullptr)
@@ -94,7 +94,7 @@ void CclbWriter::write_blob(const void* data, uint64_t size)
   }
 }
 
-void CclbWriter::write_string(const char* s)
+void AotWriter::write_string(const char* s)
 {
   uint16_t len = (s != nullptr) ? static_cast<uint16_t>(std::strlen(s)) : 0;
   write_raw(&len, sizeof(len));
@@ -104,7 +104,7 @@ void CclbWriter::write_string(const char* s)
   }
 }
 
-void CclbWriter::write_type_info(cccl_type_info ti)
+void AotWriter::write_type_info(cccl_type_info ti)
 {
   uint64_t sz  = static_cast<uint64_t>(ti.size);
   uint64_t aln = static_cast<uint64_t>(ti.alignment);
@@ -115,15 +115,15 @@ void CclbWriter::write_type_info(cccl_type_info ti)
 }
 
 // ---------------------------------------------------------------------------
-// CclbReader
+// AotReader
 // ---------------------------------------------------------------------------
 
-CclbReader::CclbReader(const char* path)
+AotReader::AotReader(const char* path)
 {
   fp_ = std::fopen(path, "rb");
   if (!fp_)
   {
-    throw std::runtime_error(std::string("CclbReader: cannot open file for reading: ") + path);
+    throw std::runtime_error(std::string("AotReader: cannot open file for reading: ") + path);
   }
   // Validate magic
   char magic[4];
@@ -132,7 +132,7 @@ CclbReader::CclbReader(const char* path)
   {
     std::fclose(fp_);
     fp_ = nullptr;
-    throw std::runtime_error("CclbReader: bad magic (not a CCLB file)");
+    throw std::runtime_error("AotReader: bad magic (not a CCLB file)");
   }
   // Validate version
   uint32_t version = 0;
@@ -141,11 +141,11 @@ CclbReader::CclbReader(const char* path)
   {
     std::fclose(fp_);
     fp_ = nullptr;
-    throw std::runtime_error(std::string("CclbReader: unsupported version: ") + std::to_string(version));
+    throw std::runtime_error(std::string("AotReader: unsupported version: ") + std::to_string(version));
   }
 }
 
-CclbReader::~CclbReader()
+AotReader::~AotReader()
 {
   if (fp_)
   {
@@ -154,7 +154,7 @@ CclbReader::~CclbReader()
   }
 }
 
-void CclbReader::read_raw(void* buf, size_t size)
+void AotReader::read_raw(void* buf, size_t size)
 {
   if (size == 0)
   {
@@ -163,11 +163,11 @@ void CclbReader::read_raw(void* buf, size_t size)
   size_t got = std::fread(buf, 1, size, fp_);
   if (got != size)
   {
-    throw std::runtime_error("CclbReader: short read (truncated file?)");
+    throw std::runtime_error("AotReader: short read (truncated file?)");
   }
 }
 
-std::string CclbReader::read_tag()
+std::string AotReader::read_tag()
 {
   uint16_t len = 0;
   read_raw(&len, sizeof(len));
@@ -180,35 +180,35 @@ std::string CclbReader::read_tag()
   return s;
 }
 
-int32_t CclbReader::read_i32()
+int32_t AotReader::read_i32()
 {
   int32_t v = 0;
   read_raw(&v, sizeof(v));
   return v;
 }
 
-uint32_t CclbReader::read_u32()
+uint32_t AotReader::read_u32()
 {
   uint32_t v = 0;
   read_raw(&v, sizeof(v));
   return v;
 }
 
-uint64_t CclbReader::read_u64()
+uint64_t AotReader::read_u64()
 {
   uint64_t v = 0;
   read_raw(&v, sizeof(v));
   return v;
 }
 
-bool CclbReader::read_bool()
+bool AotReader::read_bool()
 {
   uint8_t b = 0;
   read_raw(&b, sizeof(b));
   return b != 0;
 }
 
-void* CclbReader::read_blob(uint64_t* size_out)
+void* AotReader::read_blob(uint64_t* size_out)
 {
   uint64_t sz = read_u64();
   *size_out   = sz;
@@ -219,13 +219,13 @@ void* CclbReader::read_blob(uint64_t* size_out)
   void* buf = std::malloc(static_cast<size_t>(sz));
   if (!buf)
   {
-    throw std::runtime_error("CclbReader: malloc failed for blob");
+    throw std::runtime_error("AotReader: malloc failed for blob");
   }
   read_raw(buf, static_cast<size_t>(sz));
   return buf;
 }
 
-char* CclbReader::read_string_heap()
+char* AotReader::read_string_heap()
 {
   uint16_t len = 0;
   read_raw(&len, sizeof(len));
@@ -236,14 +236,14 @@ char* CclbReader::read_string_heap()
   char* buf = static_cast<char*>(std::malloc(static_cast<size_t>(len) + 1));
   if (!buf)
   {
-    throw std::runtime_error("CclbReader: malloc failed for string");
+    throw std::runtime_error("AotReader: malloc failed for string");
   }
   read_raw(buf, len);
   buf[len] = '\0';
   return buf;
 }
 
-cccl_type_info CclbReader::read_type_info()
+cccl_type_info AotReader::read_type_info()
 {
   uint64_t sz  = read_u64();
   uint64_t aln = read_u64();

@@ -9,6 +9,7 @@
 //===----------------------------------------------------------------------===//
 
 #include <algorithm>
+#include <filesystem>
 #include <optional> // std::optional
 #include <string>
 #include <vector>
@@ -1084,4 +1085,92 @@ C2H_TEST("UniqueByKey compile/load round-trip", "[unique_by_key][aot]")
   REQUIRE(num_selected_out[0] == 8); // 8 unique keys
 
   REQUIRE(CUDA_SUCCESS == cccl_device_unique_by_key_cleanup(&build));
+}
+
+C2H_TEST("UniqueByKey save/load: round-trip", "[unique_by_key][aot]")
+{
+  using T = int32_t;
+
+  const auto& build_info = BuildInformation<0>::init();
+
+  // Keys: [0,0,1,1,2,2], values: [10,20,30,40,50,60] → 3 unique pairs
+  constexpr std::size_t n          = 6;
+  const std::vector<T> host_keys   = {T{0}, T{0}, T{1}, T{1}, T{2}, T{2}};
+  const std::vector<T> host_values = {T{10}, T{20}, T{30}, T{40}, T{50}, T{60}};
+
+  pointer_t<T> keys_in(host_keys);
+  pointer_t<T> values_in(host_values);
+  pointer_t<T> keys_out(n);
+  pointer_t<T> values_out(n);
+  pointer_t<uint64_t> num_selected_out(1);
+
+  cccl_op_t op = make_well_known_unique_binary_predicate();
+
+  BuildResultT build{};
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_unique_by_key_compile(
+      &build,
+      keys_in,
+      values_in,
+      keys_out,
+      values_out,
+      num_selected_out,
+      op,
+      build_info.get_cc_major(),
+      build_info.get_cc_minor(),
+      build_info.get_cub_path(),
+      build_info.get_thrust_path(),
+      build_info.get_libcudacxx_path(),
+      build_info.get_ctk_path(),
+      nullptr));
+  REQUIRE(build.cubin != nullptr);
+  REQUIRE(build.cubin_size > 0);
+
+  const auto alg_path        = std::filesystem::temp_directory_path() / "test_unique_by_key_aot.alg";
+  const std::string path_str = alg_path.string();
+  REQUIRE(CUDA_SUCCESS == cccl_device_unique_by_key_save(&build, path_str.c_str()));
+  REQUIRE(CUDA_SUCCESS == cccl_device_unique_by_key_cleanup(&build));
+
+  BuildResultT loaded{};
+  REQUIRE(CUDA_SUCCESS == cccl_device_unique_by_key_load_file(&loaded, path_str.c_str()));
+  REQUIRE(loaded.cubin != nullptr);
+  REQUIRE(loaded.library != nullptr);
+
+  CUstream null_stream      = 0;
+  size_t temp_storage_bytes = 0;
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_unique_by_key(
+      loaded,
+      nullptr,
+      &temp_storage_bytes,
+      keys_in,
+      values_in,
+      keys_out,
+      values_out,
+      num_selected_out,
+      op,
+      n,
+      null_stream));
+  pointer_t<uint8_t> temp_storage(temp_storage_bytes);
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_unique_by_key(
+      loaded,
+      temp_storage.ptr,
+      &temp_storage_bytes,
+      keys_in,
+      values_in,
+      keys_out,
+      values_out,
+      num_selected_out,
+      op,
+      n,
+      null_stream));
+
+  REQUIRE(num_selected_out[0] == 3); // 3 unique keys
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_unique_by_key_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
 }

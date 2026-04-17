@@ -1,5 +1,6 @@
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <numeric>
 #include <optional> // std::optional
 #include <string>
@@ -1314,4 +1315,98 @@ C2H_TEST("SegmentedReduce compile/load round-trip", "[segmented_reduce][aot]")
   REQUIRE(output_ptr[1] == expected1);
 
   REQUIRE(CUDA_SUCCESS == cccl_device_segmented_reduce_cleanup(&build));
+}
+
+C2H_TEST("SegmentedReduce save/load: pointer iterators round-trip", "[segmented_reduce][aot]")
+{
+  using T    = int32_t;
+  using OffT = int32_t;
+
+  const auto& build_info = BuildInformation<0>::init();
+
+  // Two segments: [1,2,3], [4,5,6]
+  const std::vector<T> host_input{1, 2, 3, 4, 5, 6};
+  const std::vector<OffT> start_offsets{0, 3};
+  const std::vector<OffT> end_offsets{3, 6};
+  constexpr uint64_t num_segments   = 2;
+  constexpr size_t max_segment_size = 3;
+
+  pointer_t<T> input_ptr(host_input);
+  pointer_t<T> output_ptr(num_segments);
+  pointer_t<OffT> start_ptr(start_offsets);
+  pointer_t<OffT> end_ptr(end_offsets);
+
+  cccl_op_t op = make_well_known_binary_operation(); // plus
+  value_t<T> init{T{0}};
+
+  BuildResultT build{};
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_segmented_reduce_compile(
+      &build,
+      input_ptr,
+      output_ptr,
+      start_ptr,
+      end_ptr,
+      op,
+      init,
+      build_info.get_cc_major(),
+      build_info.get_cc_minor(),
+      build_info.get_cub_path(),
+      build_info.get_thrust_path(),
+      build_info.get_libcudacxx_path(),
+      build_info.get_ctk_path(),
+      nullptr));
+  REQUIRE(build.cubin != nullptr);
+  REQUIRE(build.cubin_size > 0);
+
+  const auto alg_path        = std::filesystem::temp_directory_path() / "test_segmented_reduce_aot.alg";
+  const std::string path_str = alg_path.string();
+  REQUIRE(CUDA_SUCCESS == cccl_device_segmented_reduce_save(&build, path_str.c_str()));
+  REQUIRE(CUDA_SUCCESS == cccl_device_segmented_reduce_cleanup(&build));
+
+  BuildResultT loaded{};
+  REQUIRE(CUDA_SUCCESS == cccl_device_segmented_reduce_load_file(&loaded, path_str.c_str()));
+  REQUIRE(loaded.cubin != nullptr);
+  REQUIRE(loaded.library != nullptr);
+
+  CUstream null_stream      = 0;
+  size_t temp_storage_bytes = 0;
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_segmented_reduce(
+      loaded,
+      nullptr,
+      &temp_storage_bytes,
+      input_ptr,
+      output_ptr,
+      num_segments,
+      start_ptr,
+      end_ptr,
+      op,
+      init,
+      max_segment_size,
+      null_stream));
+  pointer_t<uint8_t> temp(temp_storage_bytes);
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_segmented_reduce(
+      loaded,
+      temp.ptr,
+      &temp_storage_bytes,
+      input_ptr,
+      output_ptr,
+      num_segments,
+      start_ptr,
+      end_ptr,
+      op,
+      init,
+      max_segment_size,
+      null_stream));
+
+  REQUIRE(output_ptr[0] == T{6});
+  REQUIRE(output_ptr[1] == T{15});
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_segmented_reduce_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
 }

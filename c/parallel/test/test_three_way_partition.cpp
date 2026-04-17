@@ -9,7 +9,9 @@
 //===----------------------------------------------------------------------===//
 
 #include <cstdint>
+#include <filesystem>
 #include <iterator>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -676,4 +678,106 @@ C2H_TEST("ThreeWayPartition compile/load round-trip", "[three_way_partition][aot
   CHECK(n_first + n_second + n_unselected == static_cast<int>(n));
 
   REQUIRE(CUDA_SUCCESS == cccl_device_three_way_partition_cleanup(&build));
+}
+
+C2H_TEST("ThreeWayPartition save/load: round-trip", "[three_way_partition][aot]")
+{
+  using T = int32_t;
+
+  const auto& build_info = BuildInformation<0>::init();
+
+  // Input: [0, 1, 2, ..., 29] — first part: < 10, second part: >= 20, unselected: [10, 19]
+  constexpr std::size_t n = 30;
+  constexpr T split_low   = T{10};
+  constexpr T split_high  = T{20};
+
+  std::vector<T> host_input(n);
+  std::iota(host_input.begin(), host_input.end(), T{0});
+
+  auto [first_src, second_src] = get_three_way_partition_ops(get_type_info<T>().type, split_low);
+  (void) second_src; // use split_high ops
+  auto [first_src2, second_src2] = get_three_way_partition_ops(get_type_info<T>().type, split_high);
+  (void) first_src2;
+
+  operation_t first_op  = make_operation("less_op", first_src);
+  operation_t second_op = make_operation("greater_op", second_src2);
+
+  pointer_t<T> input_ptr(host_input);
+  pointer_t<T> first_out(n);
+  pointer_t<T> second_out(n);
+  pointer_t<T> unselected_out(n);
+  pointer_t<int> num_selected_out(2);
+
+  BuildResultT build{};
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_three_way_partition_compile(
+      &build,
+      input_ptr,
+      first_out,
+      second_out,
+      unselected_out,
+      num_selected_out,
+      first_op,
+      second_op,
+      build_info.get_cc_major(),
+      build_info.get_cc_minor(),
+      build_info.get_cub_path(),
+      build_info.get_thrust_path(),
+      build_info.get_libcudacxx_path(),
+      build_info.get_ctk_path(),
+      nullptr));
+  REQUIRE(build.cubin != nullptr);
+  REQUIRE(build.cubin_size > 0);
+
+  const auto alg_path        = std::filesystem::temp_directory_path() / "test_three_way_partition_aot.alg";
+  const std::string path_str = alg_path.string();
+  REQUIRE(CUDA_SUCCESS == cccl_device_three_way_partition_save(&build, path_str.c_str()));
+  REQUIRE(CUDA_SUCCESS == cccl_device_three_way_partition_cleanup(&build));
+
+  BuildResultT loaded{};
+  REQUIRE(CUDA_SUCCESS == cccl_device_three_way_partition_load_file(&loaded, path_str.c_str()));
+  REQUIRE(loaded.cubin != nullptr);
+  REQUIRE(loaded.library != nullptr);
+
+  CUstream null_stream      = 0;
+  size_t temp_storage_bytes = 0;
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_three_way_partition(
+      loaded,
+      nullptr,
+      &temp_storage_bytes,
+      input_ptr,
+      first_out,
+      second_out,
+      unselected_out,
+      num_selected_out,
+      first_op,
+      second_op,
+      n,
+      null_stream));
+  pointer_t<uint8_t> temp_storage(temp_storage_bytes);
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_three_way_partition(
+      loaded,
+      temp_storage.ptr,
+      &temp_storage_bytes,
+      input_ptr,
+      first_out,
+      second_out,
+      unselected_out,
+      num_selected_out,
+      first_op,
+      second_op,
+      n,
+      null_stream));
+
+  // [0..9] → first partition (10 items), [20..29] → second partition (10 items), [10..19] → unselected (10 items)
+  REQUIRE(num_selected_out[0] == 10);
+  REQUIRE(num_selected_out[1] == 10);
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_three_way_partition_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
 }

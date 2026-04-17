@@ -1,5 +1,6 @@
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <numeric>
 #include <optional> // std::optional
 #include <string>
@@ -912,4 +913,57 @@ C2H_TEST("Transform compile/load round-trip", "[transform][aot]")
   REQUIRE(expected == std::vector<T>(output_ptr));
 
   REQUIRE(CUDA_SUCCESS == cccl_device_transform_cleanup(&build));
+}
+
+C2H_TEST("Transform save/load: unary transform round-trip", "[transform][aot]")
+{
+  using T                 = int32_t;
+  constexpr std::size_t n = 512;
+
+  const auto& build_info          = BuildInformation<0>::init();
+  const std::vector<T> host_input = generate<T>(n);
+  pointer_t<T> input_ptr(host_input);
+  pointer_t<T> output_ptr(n);
+
+  operation_t op = make_operation("op", get_unary_op(get_type_info<T>().type));
+
+  BuildResultT build{};
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_unary_transform_compile(
+      &build,
+      input_ptr,
+      output_ptr,
+      op,
+      build_info.get_cc_major(),
+      build_info.get_cc_minor(),
+      build_info.get_cub_path(),
+      build_info.get_thrust_path(),
+      build_info.get_libcudacxx_path(),
+      build_info.get_ctk_path(),
+      nullptr));
+  REQUIRE(build.cubin != nullptr);
+  REQUIRE(build.cubin_size > 0);
+
+  const auto alg_path        = std::filesystem::temp_directory_path() / "test_transform_aot.alg";
+  const std::string path_str = alg_path.string();
+  REQUIRE(CUDA_SUCCESS == cccl_device_transform_save(&build, path_str.c_str()));
+  REQUIRE(CUDA_SUCCESS == cccl_device_transform_cleanup(&build));
+
+  BuildResultT loaded{};
+  REQUIRE(CUDA_SUCCESS == cccl_device_transform_load_file(&loaded, path_str.c_str()));
+  REQUIRE(loaded.cubin != nullptr);
+  REQUIRE(loaded.library != nullptr);
+
+  CUstream null_stream = 0;
+  REQUIRE(CUDA_SUCCESS == cccl_device_unary_transform(loaded, input_ptr, output_ptr, n, op, null_stream));
+
+  std::vector<T> expected(n);
+  std::transform(host_input.begin(), host_input.end(), expected.begin(), [](T v) {
+    return v * T{2};
+  });
+  REQUIRE(expected == std::vector<T>(output_ptr));
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_transform_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
 }

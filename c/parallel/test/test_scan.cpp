@@ -9,7 +9,9 @@
 //===----------------------------------------------------------------------===//
 
 #include <cstdint>
+#include <filesystem>
 #include <iostream> // std::cerr
+#include <numeric>
 #include <optional> // std::optional
 #include <string>
 #include <type_traits>
@@ -920,4 +922,65 @@ C2H_TEST("Scan compile/load round-trip", "[scan][aot]")
   REQUIRE(expected == std::vector<T>(output_ptr));
 
   REQUIRE(CUDA_SUCCESS == cccl_device_scan_cleanup(&build));
+}
+
+C2H_TEST("Scan save/load: exclusive scan round-trip", "[scan][aot]")
+{
+  using T                 = int32_t;
+  constexpr std::size_t n = 512;
+
+  const auto& build_info          = BuildInformation<0>::init();
+  const std::vector<T> host_input = generate<T>(n);
+  pointer_t<T> input_ptr(host_input);
+  pointer_t<T> output_ptr(n);
+  operation_t op = make_operation("op", get_reduce_op(get_type_info<T>().type));
+  value_t<T> init{T{0}};
+
+  BuildResultT build{};
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_scan_compile(
+      &build,
+      input_ptr,
+      output_ptr,
+      op,
+      get_type_info<T>(),
+      false,
+      CCCL_VALUE_INIT,
+      build_info.get_cc_major(),
+      build_info.get_cc_minor(),
+      build_info.get_cub_path(),
+      build_info.get_thrust_path(),
+      build_info.get_libcudacxx_path(),
+      build_info.get_ctk_path(),
+      nullptr));
+  REQUIRE(build.cubin != nullptr);
+  REQUIRE(build.cubin_size > 0);
+
+  const auto alg_path        = std::filesystem::temp_directory_path() / "test_scan_aot.alg";
+  const std::string path_str = alg_path.string();
+  REQUIRE(CUDA_SUCCESS == cccl_device_scan_save(&build, path_str.c_str()));
+  REQUIRE(CUDA_SUCCESS == cccl_device_scan_cleanup(&build));
+
+  BuildResultT loaded{};
+  REQUIRE(CUDA_SUCCESS == cccl_device_scan_load_file(&loaded, path_str.c_str()));
+  REQUIRE(loaded.cubin != nullptr);
+  REQUIRE(loaded.library != nullptr);
+
+  CUstream null_stream      = 0;
+  size_t temp_storage_bytes = 0;
+  REQUIRE(CUDA_SUCCESS
+          == cccl_device_exclusive_scan(
+            loaded, nullptr, &temp_storage_bytes, input_ptr, output_ptr, n, op, init, null_stream));
+  pointer_t<uint8_t> temp(temp_storage_bytes);
+  REQUIRE(CUDA_SUCCESS
+          == cccl_device_exclusive_scan(
+            loaded, temp.ptr, &temp_storage_bytes, input_ptr, output_ptr, n, op, init, null_stream));
+
+  std::vector<T> expected(n);
+  std::exclusive_scan(host_input.begin(), host_input.end(), expected.begin(), T{0});
+  REQUIRE(expected == std::vector<T>(output_ptr));
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_scan_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
 }

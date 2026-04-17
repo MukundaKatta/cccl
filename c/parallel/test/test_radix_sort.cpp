@@ -9,6 +9,7 @@
 //===----------------------------------------------------------------------===//
 
 #include <cstdint>
+#include <filesystem>
 #include <optional> // std::optional
 #include <string>
 
@@ -466,4 +467,101 @@ C2H_TEST("RadixSort compile/load round-trip", "[radix_sort][aot]")
   REQUIRE(expected == std::vector<T>(keys_out));
 
   REQUIRE(CUDA_SUCCESS == cccl_device_radix_sort_cleanup(&build));
+}
+
+C2H_TEST("RadixSort save/load: keys-only ascending round-trip", "[radix_sort][aot]")
+{
+  using T         = int32_t;
+  constexpr int n = 512;
+
+  const auto& build_info = BuildInformation<0>::init();
+
+  std::vector<T> host_keys = make_shuffled_sequence<T>(n);
+  pointer_t<T> keys_in(host_keys);
+  pointer_t<T> keys_out(n);
+  pointer_t<T> null_values; // keys-only
+
+  static constexpr cccl_op_t no_decomposer{};
+  static constexpr const char* no_decomposer_retty = "";
+
+  BuildResultT build{};
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_radix_sort_compile(
+      &build,
+      CCCL_ASCENDING,
+      keys_in,
+      null_values,
+      no_decomposer,
+      no_decomposer_retty,
+      build_info.get_cc_major(),
+      build_info.get_cc_minor(),
+      build_info.get_cub_path(),
+      build_info.get_thrust_path(),
+      build_info.get_libcudacxx_path(),
+      build_info.get_ctk_path(),
+      nullptr));
+  REQUIRE(build.cubin != nullptr);
+  REQUIRE(build.cubin_size > 0);
+
+  const auto alg_path        = std::filesystem::temp_directory_path() / "test_radix_sort_aot.alg";
+  const std::string path_str = alg_path.string();
+  REQUIRE(CUDA_SUCCESS == cccl_device_radix_sort_save(&build, path_str.c_str()));
+  REQUIRE(CUDA_SUCCESS == cccl_device_radix_sort_cleanup(&build));
+
+  BuildResultT loaded{};
+  REQUIRE(CUDA_SUCCESS == cccl_device_radix_sort_load_file(&loaded, path_str.c_str()));
+  REQUIRE(loaded.cubin != nullptr);
+  REQUIRE(loaded.library != nullptr);
+
+  const int begin_bit          = 0;
+  const int end_bit            = static_cast<int>(sizeof(T) * 8);
+  const bool is_overwrite_okay = false;
+  int selector                 = -1;
+  CUstream null_stream         = 0;
+  size_t temp_storage_bytes    = 0;
+
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_radix_sort(
+      loaded,
+      nullptr,
+      &temp_storage_bytes,
+      keys_in,
+      keys_out,
+      null_values,
+      null_values,
+      no_decomposer,
+      n,
+      begin_bit,
+      end_bit,
+      is_overwrite_okay,
+      &selector,
+      null_stream));
+  pointer_t<uint8_t> temp(temp_storage_bytes);
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_radix_sort(
+      loaded,
+      temp.ptr,
+      &temp_storage_bytes,
+      keys_in,
+      keys_out,
+      null_values,
+      null_values,
+      no_decomposer,
+      n,
+      begin_bit,
+      end_bit,
+      is_overwrite_okay,
+      &selector,
+      null_stream));
+
+  std::vector<T> expected = host_keys;
+  std::sort(expected.begin(), expected.end());
+  auto& output = (is_overwrite_okay && selector == 0) ? keys_in : keys_out;
+  REQUIRE(expected == std::vector<T>(output));
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_radix_sort_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
 }

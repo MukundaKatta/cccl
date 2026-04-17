@@ -17,6 +17,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "util/aot.h"
 #include <cccl/c/binary_search.h>
 #include <cccl/c/types.h>
 #include <for/for_op_helper.h>
@@ -29,7 +30,6 @@
 #include <util/context.h>
 #include <util/errors.h>
 #include <util/indirect_arg.h>
-#include <util/serde.h>
 #include <util/types.h>
 
 struct op_wrapper;
@@ -399,7 +399,7 @@ catch (...)
 CUresult cccl_device_binary_search_save(const cccl_device_binary_search_build_result_t* build, const char* path)
 try
 {
-  CclbWriter w(path);
+  AotWriter w(path);
   w.write_header("binary_search");
   w.write_i32(build->cc);
   w.write_blob(build->cubin, build->cubin_size);
@@ -417,7 +417,7 @@ catch (const std::exception& exc)
 CUresult cccl_device_binary_search_load_file(cccl_device_binary_search_build_result_t* build, const char* path)
 try
 {
-  CclbReader r(path);
+  AotReader r(path);
   std::string tag = r.read_tag();
   if (tag != "binary_search")
   {

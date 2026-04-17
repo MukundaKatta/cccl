@@ -8,6 +8,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include <filesystem>
+#include <numeric>
 #include <string>
 
 #include <cuda_runtime.h>
@@ -289,4 +291,68 @@ C2H_TEST("BinarySearch compile/load round-trip", "[binary_search][aot]")
   REQUIRE(expected == std::vector<std::ptrdiff_t>(output_ptr));
 
   REQUIRE(CUDA_SUCCESS == cccl_device_binary_search_cleanup(&build));
+}
+
+C2H_TEST("BinarySearch save/load: lower bound round-trip", "[binary_search][aot]")
+{
+  using T = int32_t;
+
+  const auto& build_info = BuildInformation<0>::init();
+
+  // Sorted data: [0, 1, 2, ..., N-1]
+  constexpr int N = 64;
+  std::vector<T> host_data(N);
+  std::iota(host_data.begin(), host_data.end(), T{0});
+
+  // Values to search for
+  const std::vector<T> host_values{T{0}, T{N / 2}, T{N - 1}};
+  constexpr uint64_t num_values = 3;
+
+  pointer_t<T> data_ptr(host_data);
+  pointer_t<T> values_ptr(host_values);
+  pointer_t<std::ptrdiff_t> out_ptr(num_values);
+
+  operation_t op = make_operation("op", get_merge_sort_op(get_type_info<T>().type));
+
+  BuildResultT build{};
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_binary_search_compile(
+      &build,
+      CCCL_BINARY_SEARCH_LOWER_BOUND,
+      data_ptr,
+      values_ptr,
+      out_ptr,
+      op,
+      build_info.get_cc_major(),
+      build_info.get_cc_minor(),
+      build_info.get_cub_path(),
+      build_info.get_thrust_path(),
+      build_info.get_libcudacxx_path(),
+      build_info.get_ctk_path(),
+      nullptr));
+  REQUIRE(build.cubin != nullptr);
+  REQUIRE(build.cubin_size > 0);
+
+  const auto alg_path        = std::filesystem::temp_directory_path() / "test_binary_search_aot.alg";
+  const std::string path_str = alg_path.string();
+  REQUIRE(CUDA_SUCCESS == cccl_device_binary_search_save(&build, path_str.c_str()));
+  REQUIRE(CUDA_SUCCESS == cccl_device_binary_search_cleanup(&build));
+
+  BuildResultT loaded{};
+  REQUIRE(CUDA_SUCCESS == cccl_device_binary_search_load_file(&loaded, path_str.c_str()));
+  REQUIRE(loaded.cubin != nullptr);
+  REQUIRE(loaded.library != nullptr);
+
+  CUstream null_stream = 0;
+  REQUIRE(
+    CUDA_SUCCESS == cccl_device_binary_search(loaded, data_ptr, N, values_ptr, num_values, out_ptr, op, null_stream));
+
+  // lower_bound of sorted [0..N-1]: each value maps to itself
+  REQUIRE(out_ptr[0] == std::ptrdiff_t{0});
+  REQUIRE(out_ptr[1] == std::ptrdiff_t{N / 2});
+  REQUIRE(out_ptr[2] == std::ptrdiff_t{N - 1});
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_binary_search_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
 }

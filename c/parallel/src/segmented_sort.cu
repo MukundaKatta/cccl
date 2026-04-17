@@ -26,10 +26,10 @@
 #include "jit_templates/templates/operation.h"
 #include "jit_templates/templates/output_iterator.h"
 #include "jit_templates/traits.h"
+#include "util/aot.h"
 #include "util/context.h"
 #include "util/errors.h"
 #include "util/indirect_arg.h"
-#include "util/serde.h"
 #include "util/types.h"
 #include <cccl/c/segmented_sort.h>
 #include <cccl/c/types.h> // cccl_type_info
@@ -936,7 +936,7 @@ catch (const std::exception& exc)
 CUresult cccl_device_segmented_sort_save(const cccl_device_segmented_sort_build_result_t* build, const char* path)
 try
 {
-  CclbWriter w(path);
+  AotWriter w(path);
   w.write_header("segmented_sort");
   w.write_i32(build->cc);
   w.write_blob(build->cubin, build->cubin_size);
@@ -969,7 +969,7 @@ catch (const std::exception& exc)
 CUresult cccl_device_segmented_sort_load_file(cccl_device_segmented_sort_build_result_t* build, const char* path)
 try
 {
-  CclbReader r(path);
+  AotReader r(path);
   std::string tag = r.read_tag();
   if (tag != "segmented_sort")
   {

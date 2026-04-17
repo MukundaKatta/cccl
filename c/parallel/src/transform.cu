@@ -32,6 +32,7 @@
 #include "jit_templates/templates/operation.h"
 #include "jit_templates/templates/output_iterator.h"
 #include "jit_templates/traits.h"
+#include "util/aot.h"
 #include <cccl/c/transform.h>
 #include <cccl/c/types.h> // cccl_type_info
 #include <nvrtc/command_list.h>
@@ -40,7 +41,6 @@
 #include <util/context.h>
 #include <util/errors.h>
 #include <util/indirect_arg.h>
-#include <util/serde.h>
 #include <util/types.h>
 
 struct device_transform_policy;
@@ -733,7 +733,7 @@ catch (const std::exception& exc)
 CUresult cccl_device_transform_save(const cccl_device_transform_build_result_t* build, const char* path)
 try
 {
-  CclbWriter w(path);
+  AotWriter w(path);
   w.write_header("transform");
   w.write_i32(build->cc);
   w.write_blob(build->cubin, build->cubin_size);
@@ -753,7 +753,7 @@ catch (const std::exception& exc)
 CUresult cccl_device_transform_load_file(cccl_device_transform_build_result_t* build, const char* path)
 try
 {
-  CclbReader r(path);
+  AotReader r(path);
   std::string tag = r.read_tag();
   if (tag != "transform")
   {

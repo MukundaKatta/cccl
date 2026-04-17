@@ -22,11 +22,11 @@
 #include <cccl/c/types.h>
 
 // Writer: opens file, writes fields in sequence, closes on destruction.
-struct CclbWriter
+struct AotWriter
 {
   FILE* fp_;
-  explicit CclbWriter(const char* path);
-  ~CclbWriter();
+  explicit AotWriter(const char* path);
+  ~AotWriter();
 
   void write_header(const char* tag); // magic + version + tag
   void write_i32(int32_t v);
@@ -42,11 +42,11 @@ private:
 };
 
 // Reader: opens file, validates magic+version, reads fields in sequence.
-struct CclbReader
+struct AotReader
 {
   FILE* fp_;
-  explicit CclbReader(const char* path); // throws std::runtime_error if bad magic/version
-  ~CclbReader();
+  explicit AotReader(const char* path); // throws std::runtime_error if bad magic/version
+  ~AotReader();
 
   std::string read_tag();
   int32_t read_i32();

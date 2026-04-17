@@ -52,6 +52,10 @@ file(
   *.cpp
 )
 
+# aot_smoke_test.cpp is a standalone program with its own main(); exclude it
+# from the Catch2 test suite.
+list(FILTER test_srcs EXCLUDE REGEX "aot_smoke_test\\.cpp")
+
 foreach (test_src IN LISTS test_srcs)
   cccl_c_parallel_add_test(test_target "${test_src}")
 endforeach()

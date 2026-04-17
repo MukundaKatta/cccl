@@ -26,10 +26,10 @@
 #include "jit_templates/templates/operation.h"
 #include "jit_templates/templates/output_iterator.h"
 #include "jit_templates/traits.h"
+#include "util/aot.h"
 #include "util/context.h"
 #include "util/errors.h"
 #include "util/indirect_arg.h"
-#include "util/serde.h"
 #include "util/types.h"
 #include <cccl/c/three_way_partition.h>
 #include <cccl/c/types.h>
@@ -493,7 +493,7 @@ CUresult
 cccl_device_three_way_partition_save(const cccl_device_three_way_partition_build_result_t* build, const char* path)
 try
 {
-  CclbWriter w(path);
+  AotWriter w(path);
   w.write_header("three_way_partition");
   w.write_i32(build->cc);
   w.write_blob(build->cubin, build->cubin_size);
@@ -513,7 +513,7 @@ CUresult
 cccl_device_three_way_partition_load_file(cccl_device_three_way_partition_build_result_t* build, const char* path)
 try
 {
-  CclbReader r(path);
+  AotReader r(path);
   std::string tag = r.read_tag();
   if (tag != "three_way_partition")
   {

@@ -20,10 +20,10 @@
 
 #include "kernels/iterators.h"
 #include "kernels/operators.h"
+#include "util/aot.h"
 #include "util/context.h"
 #include "util/errors.h"
 #include "util/indirect_arg.h"
-#include "util/serde.h"
 #include "util/tuning.h"
 #include "util/types.h"
 #include <cccl/c/merge_sort.h>
@@ -548,7 +548,7 @@ catch (const std::exception& exc)
 CUresult cccl_device_merge_sort_save(const cccl_device_merge_sort_build_result_t* build, const char* path)
 try
 {
-  CclbWriter w(path);
+  AotWriter w(path);
   w.write_header("merge_sort");
   w.write_i32(build->cc);
   w.write_blob(build->cubin, build->cubin_size);
@@ -570,7 +570,7 @@ catch (const std::exception& exc)
 CUresult cccl_device_merge_sort_load_file(cccl_device_merge_sort_build_result_t* build, const char* path)
 try
 {
-  CclbReader r(path);
+  AotReader r(path);
   std::string tag = r.read_tag();
   if (tag != "merge_sort")
   {

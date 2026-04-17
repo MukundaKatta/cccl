@@ -9,6 +9,7 @@
 //===----------------------------------------------------------------------===//
 
 #include <cstdint>
+#include <filesystem>
 #include <iostream> // std::cerr
 #include <memory>
 #include <numeric>
@@ -719,4 +720,168 @@ C2H_TEST("Reduce compile/load round-trip", "[reduce][aot]")
   REQUIRE(result == expected);
 
   REQUIRE(CUDA_SUCCESS == cccl_device_reduce_cleanup(&build));
+}
+
+// Helper: compile → save → cleanup → load_file round-trip.
+// Returns a build result loaded from disk; caller must cccl_device_reduce_cleanup it.
+static BuildResultT compile_save_load(
+  cccl_iterator_t input, cccl_iterator_t output, cccl_op_t op, cccl_value_t init, const std::filesystem::path& path)
+{
+  constexpr int device_id    = 0;
+  const auto& build_info     = BuildInformation<device_id>::init();
+  const std::string path_str = path.string();
+
+  BuildResultT build{};
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_reduce_compile(
+      &build,
+      input,
+      output,
+      op,
+      init,
+      CCCL_RUN_TO_RUN,
+      build_info.get_cc_major(),
+      build_info.get_cc_minor(),
+      build_info.get_cub_path(),
+      build_info.get_thrust_path(),
+      build_info.get_libcudacxx_path(),
+      build_info.get_ctk_path(),
+      nullptr));
+
+  REQUIRE(build.cubin != nullptr);
+  REQUIRE(build.cubin_size > 0);
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_reduce_save(&build, path_str.c_str()));
+  REQUIRE(CUDA_SUCCESS == cccl_device_reduce_cleanup(&build));
+
+  BuildResultT loaded{};
+  REQUIRE(CUDA_SUCCESS == cccl_device_reduce_load_file(&loaded, path_str.c_str()));
+  REQUIRE(loaded.cubin != nullptr);
+  REQUIRE(loaded.cubin_size > 0);
+  REQUIRE(loaded.library != nullptr);
+  return loaded;
+}
+
+// ---------------------------------------------------------------------------
+// Test 1: basic — pointer iterators, well-known plus op
+// ---------------------------------------------------------------------------
+C2H_TEST("Reduce save/load: basic pointer iterators and well-known op", "[reduce][aot]")
+{
+  using T = int32_t;
+
+  constexpr std::size_t n         = 1024;
+  const std::vector<T> host_input = generate<T>(n);
+
+  pointer_t<T> input_ptr(host_input);
+  pointer_t<T> output_ptr(1);
+  cccl_op_t op = make_well_known_binary_operation(); // plus
+  value_t<T> init{T{0}};
+
+  const auto alg_path = std::filesystem::temp_directory_path() / "test_reduce_aot_basic.alg";
+
+  BuildResultT loaded = compile_save_load(input_ptr, output_ptr, op, init, alg_path);
+
+  CUstream null_stream      = 0;
+  size_t temp_storage_bytes = 0;
+  REQUIRE(CUDA_SUCCESS
+          == cccl_device_reduce(loaded, nullptr, &temp_storage_bytes, input_ptr, output_ptr, n, op, init, null_stream));
+  pointer_t<uint8_t> temp(temp_storage_bytes);
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_reduce(loaded, temp.ptr, &temp_storage_bytes, input_ptr, output_ptr, n, op, init, null_stream));
+
+  const T result   = output_ptr[0];
+  const T expected = std::accumulate(host_input.begin(), host_input.end(), T{0});
+  REQUIRE(result == expected);
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_reduce_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
+}
+
+// ---------------------------------------------------------------------------
+// Test 2: input iterator — counting iterator, well-known plus op
+//   Sum of [start .. start+n) == n*start + n*(n-1)/2
+// ---------------------------------------------------------------------------
+C2H_TEST("Reduce save/load: counting input iterator", "[reduce][aot]")
+{
+  using T                 = int32_t;
+  constexpr std::size_t n = 1024;
+  constexpr T start       = 1;
+  const T expected        = start * static_cast<T>(n) + static_cast<T>(n * (n - 1) / 2);
+
+  iterator_t<T, counting_iterator_state_t<T>> input_it = make_counting_iterator<T>("int");
+  input_it.state.value                                 = start;
+
+  pointer_t<T> output_ptr(1);
+  cccl_op_t op = make_well_known_binary_operation(); // plus
+  value_t<T> init{T{0}};
+
+  const auto alg_path = std::filesystem::temp_directory_path() / "test_reduce_aot_iter.alg";
+
+  BuildResultT loaded = compile_save_load(input_it, output_ptr, op, init, alg_path);
+
+  CUstream null_stream      = 0;
+  size_t temp_storage_bytes = 0;
+  // Reset iterator state before each launch (it advances during execution)
+  input_it.state.value = start;
+  REQUIRE(CUDA_SUCCESS
+          == cccl_device_reduce(loaded, nullptr, &temp_storage_bytes, input_it, output_ptr, n, op, init, null_stream));
+  pointer_t<uint8_t> temp(temp_storage_bytes);
+  input_it.state.value = start;
+  REQUIRE(CUDA_SUCCESS
+          == cccl_device_reduce(loaded, temp.ptr, &temp_storage_bytes, input_it, output_ptr, n, op, init, null_stream));
+
+  const T result = output_ptr[0];
+  REQUIRE(result == expected);
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_reduce_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
+}
+
+// ---------------------------------------------------------------------------
+// Test 3: custom op — pointer iterators, NVRTC-compiled max op
+//   max([1..N]) == N  (input range [1..n] filled with iota)
+// ---------------------------------------------------------------------------
+C2H_TEST("Reduce save/load: custom max op", "[reduce][aot]")
+{
+  using T = int32_t;
+
+  constexpr std::size_t n = 512;
+  std::vector<T> host_input(n);
+  std::iota(host_input.begin(), host_input.end(), T{1}); // [1, 2, ..., n]
+  const T expected = static_cast<T>(n);
+
+  pointer_t<T> input_ptr(host_input);
+  pointer_t<T> output_ptr(1);
+
+  operation_t max_op = make_operation("max_op",
+                                      R"(
+extern "C" __device__ void max_op(void* a_ptr, void* b_ptr, void* out_ptr) {
+  int a   = *reinterpret_cast<int*>(a_ptr);
+  int b   = *reinterpret_cast<int*>(b_ptr);
+  *reinterpret_cast<int*>(out_ptr) = a > b ? a : b;
+})");
+
+  value_t<T> init{T{0}};
+
+  const auto alg_path = std::filesystem::temp_directory_path() / "test_reduce_aot_custom_op.alg";
+
+  BuildResultT loaded = compile_save_load(input_ptr, output_ptr, max_op, init, alg_path);
+
+  CUstream null_stream      = 0;
+  size_t temp_storage_bytes = 0;
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_reduce(loaded, nullptr, &temp_storage_bytes, input_ptr, output_ptr, n, max_op, init, null_stream));
+  pointer_t<uint8_t> temp(temp_storage_bytes);
+  REQUIRE(
+    CUDA_SUCCESS
+    == cccl_device_reduce(loaded, temp.ptr, &temp_storage_bytes, input_ptr, output_ptr, n, max_op, init, null_stream));
+
+  const T result = output_ptr[0];
+  REQUIRE(result == expected);
+
+  REQUIRE(CUDA_SUCCESS == cccl_device_reduce_cleanup(&loaded));
+  std::filesystem::remove(alg_path);
 }

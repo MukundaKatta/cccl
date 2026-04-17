@@ -28,6 +28,7 @@
 
 #include <nvrtc.h>
 
+#include "util/aot.h"
 #include <cccl/c/scan.h>
 #include <kernels/iterators.h>
 #include <kernels/operators.h>
@@ -38,7 +39,6 @@
 #include <util/errors.h>
 #include <util/indirect_arg.h>
 #include <util/scan_tile_state.h>
-#include <util/serde.h>
 #include <util/types.h>
 
 struct op_wrapper;
@@ -712,7 +712,7 @@ catch (const std::exception& exc)
 CUresult cccl_device_scan_save(const cccl_device_scan_build_result_t* build, const char* path)
 try
 {
-  CclbWriter w(path);
+  AotWriter w(path);
   w.write_header("scan");
   w.write_i32(build->cc);
   w.write_blob(build->cubin, build->cubin_size);
@@ -738,7 +738,7 @@ catch (const std::exception& exc)
 CUresult cccl_device_scan_load_file(cccl_device_scan_build_result_t* build, const char* path)
 try
 {
-  CclbReader r(path);
+  AotReader r(path);
   std::string tag = r.read_tag();
   if (tag != "scan")
   {
