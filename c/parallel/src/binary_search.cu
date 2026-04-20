@@ -244,7 +244,7 @@ void binary_search_kernel({1} d_data, OffsetT num_data, {3} d_values, OffsetT nu
   build_ptr->cc                  = cc;
   build_ptr->cubin               = (void*) result.data.release();
   build_ptr->cubin_size          = result.size;
-  build_ptr->kernel_lowered_name = strdup(lowered_name.c_str());
+  build_ptr->kernel_lowered_name = duplicate_c_string(lowered_name);
 
   return CUDA_SUCCESS;
 }
@@ -381,7 +381,7 @@ try
   }
 
   std::unique_ptr<char[]> cubin(reinterpret_cast<char*>(build_ptr->cubin));
-  std::free(build_ptr->kernel_lowered_name);
+  std::unique_ptr<char[]> kernel_name(build_ptr->kernel_lowered_name);
   if (build_ptr->library != nullptr)
   {
     check(cuLibraryUnload(build_ptr->library));

@@ -436,8 +436,8 @@ static_assert(device_scan_policy()(::cuda::arch_id{{CUB_PTX_ARCH / 10}}) == {6},
   build_ptr->payload_bytes_per_tile     = payload_bytes_per_tile;
   build_ptr->runtime_policy             = new cub::detail::scan::policy_selector{policy_sel};
   build_ptr->runtime_policy_size        = sizeof(cub::detail::scan::policy_selector);
-  build_ptr->init_kernel_lowered_name   = strdup(init_kernel_lowered_name.c_str());
-  build_ptr->scan_kernel_lowered_name   = strdup(scan_kernel_lowered_name.c_str());
+  build_ptr->init_kernel_lowered_name   = duplicate_c_string(init_kernel_lowered_name);
+  build_ptr->scan_kernel_lowered_name   = duplicate_c_string(scan_kernel_lowered_name);
 
   return CUDA_SUCCESS;
 }
@@ -689,8 +689,8 @@ try
   std::unique_ptr<char[]> cubin(reinterpret_cast<char*>(build_ptr->cubin));
   std::unique_ptr<cub::detail::scan::policy_selector> policy(
     static_cast<cub::detail::scan::policy_selector*>(build_ptr->runtime_policy));
-  std::free(build_ptr->init_kernel_lowered_name);
-  std::free(build_ptr->scan_kernel_lowered_name);
+  std::unique_ptr<char[]> init_name(build_ptr->init_kernel_lowered_name);
+  std::unique_ptr<char[]> scan_name(build_ptr->scan_kernel_lowered_name);
   if (build_ptr->library != nullptr)
   {
     check(cuLibraryUnload(build_ptr->library));
